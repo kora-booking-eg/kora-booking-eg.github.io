@@ -583,19 +583,25 @@ if(firebaseConfig.apiKey.startsWith("PASTE")||!window.firebase){
   $("gsign").onclick=async()=>{
     if(!$("sphone").reportValidity())return;
     const phone=$("sphone").value,prov=new firebase.auth.GoogleAuthProvider(),cu=auth.currentUser;
-    gReg=true;
+    gReg=true;let stage="auth";
     try{
       let u;
       try{u=cu&&cu.isAnonymous?(await cu.linkWithPopup(prov)).user:(await auth.signInWithPopup(prov)).user}
       catch(x){if(x.code==="auth/credential-already-in-use"&&x.credential)u=(await auth.signInWithCredential(x.credential)).user;else throw x}
-      const ref=db.collection("users").doc(u.uid),d=await ref.get(),had=d.exists;
+      stage="save";try{await u.getIdToken(true)}catch(_){}const ref=db.collection("users").doc(u.uid),d=await ref.get(),had=d.exists;
       if(!had)await ref.set({name:$("sname").value.trim()||u.displayName||"",team:$("steam").value.trim(),from:$("sfrom").value.trim(),phone,email:u.email||"",created:firebase.firestore.FieldValue.serverTimestamp()});
       else if(!(d.data()||{}).phone)await ref.set({phone},{merge:true});
       $("rform").reset();$("rform").hidden=true;$("loginBox").hidden=false;
-      await handleUser(u);say(had?"رجعت لحسابك ✅":"اتعمل الحساب ✅ تقدر تحجز دلوقتي.");
+      stage="done";await handleUser(u);say(had?"رجعت لحسابك ✅":"اتعمل الحساب ✅ تقدر تحجز دلوقتي.");
     }catch(x){
-      if(x.code==="auth/unauthorized-domain")say("دومين الموقع مش مضاف في إعدادات Firebase (Authorized domains).");
-      else if(x.code!=="auth/popup-closed-by-user"&&x.code!=="auth/cancelled-popup-request")say("التسجيل بجوجل متمش. جرّب تفتح الموقع من كروم أو سفاري مباشرة.");
+      const c=x.code||x.message||"unknown";
+      if(c==="auth/unauthorized-domain")say("دومين الموقع مش مضاف في إعدادات Firebase (Authorized domains).");
+      else if(c==="auth/popup-closed-by-user"||c==="auth/cancelled-popup-request"){}
+      else if(c==="auth/popup-blocked")say("المتصفح منع نافذة جوجل. اسمح بالنوافذ المنبثقة وحاول تاني.");
+      else if(c==="auth/network-request-failed")say("مفيش اتصال بالنت. حاول تاني.");
+      else if(stage==="done")say("الحساب اتعمل ✅ بس حصلت مشكلة في تحميل الصفحة ("+c+"). حدّث الصفحة.");
+      else if(stage==="save")say("دخلت بجوجل بس بياناتك متحفظتش ("+c+").");
+      else say("التسجيل بجوجل متمش ("+c+"). جرّب تفتح الموقع من كروم أو سفاري مباشرة.");
     }finally{gReg=false}
   };
   $("rform").onsubmit=async e=>{
