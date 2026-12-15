@@ -462,13 +462,50 @@ function contact(phone){const d=el("div",null,"links"),a=el("a",phone),b=el("a",
 function table(head,rows){const w=el("div",null,"scroll"),t=document.createElement("table");
   [head,...rows].forEach((r,k)=>{const tr=document.createElement("tr");r.forEach(v=>tr.append(el(k?"td":"th",v)));t.append(tr)});w.append(t);return w}
 
-async function loadAll(){
+// تحميل البيانات عند الحاجة بس: الافتراضي الحجوزات القريبة، والباقي لما التبويب يتفتح
+let dGen=0,dMemo={};
+const dSince=()=>iso(new Date(Date.now()-2*864e5));
+const dOnce=(k,fn)=>dMemo[k]||(dMemo[k]=fn().catch(e=>{delete dMemo[k];throw e}));
+function dReset(){allB=[];allC=[];allU=[];status={};dMemo={};dGen++}
+function dAdd(g,b,s){if(g!==dGen)return;allB=allB.concat(b.docs.map(d=>({id:d.id,...d.data()})));s.docs.forEach(d=>status[d.id]=d.data().status)}
+const dQry=op=>{const f=dSince();return Promise.all([db.collection("bookings").where("date",op,f).get(),db.collection("slots").where("date",op,f).get()])};
+const dTab=()=>TABS.find(x=>!$("t-"+x).hidden)||"bookings";
+function dNeed(){const t=dTab(),w=$("ft").value;
+  return {old:t==="clients"||t==="players"||t==="stats"||(t==="bookings"&&(w==="past"||w==="all")),c:t==="stats"||(t==="bookings"&&w==="cx"),u:t==="players"||t==="stats"}}
+async function dEnsure(n){
+  const g=dGen,q=[dOnce("new",async()=>{const [b,s]=await dQry(">=");dAdd(g,b,s)})];
+  if(n.old)q.push(dOnce("old",async()=>{const [b,s]=await dQry("<");dAdd(g,b,s)}));
+  if(n.c)q.push(dOnce("c",async()=>{const x=await db.collection("cancels").get().catch(()=>({docs:[]}));if(g===dGen)allC=x.docs.map(d=>({id:d.id,...d.data()}))}));
+  if(n.u)q.push(dOnce("u",async()=>{const x=await db.collection("users").get().catch(()=>({docs:[]}));if(g===dGen)allU=x.docs.map(d=>({id:d.id,...d.data()}))}));
+  await Promise.all(q);
+}
+// مسح صور التحويل من الحجوزات الأقدم من يومين (مرة في اليوم)، وبيانات الحجز نفسها بتفضل
+async function cleanShots(){
   try{
-    const [b,s,cx,ux]=await Promise.all([db.collection("bookings").get(),db.collection("slots").get(),db.collection("cancels").get().catch(()=>({docs:[]})),db.collection("users").get().catch(()=>({docs:[]}))]);
-    allU=ux.docs.map(d=>({id:d.id,...d.data()}));
-    allC=cx.docs.map(d=>({id:d.id,...d.data()}));
-    status={};s.docs.forEach(d=>status[d.id]=d.data().status);
-    allB=b.docs.map(d=>({id:d.id,...d.data()}));
+    const cut=dSince(),ref=db.collection("settings").doc("cleanup"),cd=await ref.get(),from=cd.exists?(cd.data().to||""):"";
+    if(from===cut)return;
+    let last=null;
+    for(;;){
+      let q=db.collection("bookings").where("date","<",cut);
+      if(from)q=q.where("date",">=",from);
+      q=q.orderBy("date");
+      if(last)q=q.startAfter(last);
+      const sn=await q.limit(100).get();
+      if(sn.empty)break;
+      const w=db.batch();let n=0;
+      sn.docs.forEach(d=>{if(d.data().shot){w.update(d.ref,{shot:""});n++}});
+      if(n)await w.commit();
+      last=sn.docs[sn.docs.length-1];
+      if(sn.size<100)break;
+    }
+    await ref.set({to:cut});
+    allB.forEach(b=>{if(b.date<cut)b.shot=""});
+  }catch(e){}
+}
+async function loadAll(force){
+  if(force)dReset();
+  try{
+    await dEnsure(dNeed());
     renderBookings();renderClients();renderPlayers();renderStats();
   }catch(e){say("معرفتش أحمّل الحجوزات.")}
 }
@@ -480,7 +517,7 @@ function renderBookings(){
       const c=el("div",null,"card"),p=pById(x.pitch);
       c.append(el("h2",(p?p.name+" · ":"")+dayName(x.date)+" · "+range(x.hour)),el("p",x.name+(x.team?" · فريق "+x.team:"")+(x.from?" · من "+x.from:"")),contact(x.phone),
         el("p","❌ اتلغى من اللاعب "+(x.wasConfirmed?"(كان متأكد، راجع موضوع العربون)":"(كان لسه مستني التأكيد)")));
-      const d=el("button","مسح من السجل");d.type="button";d.onclick=()=>act(db.collection("cancels").doc(x.id).delete());c.append(d);return c;
+      const d=el("button","مسح من السجل");d.type="button";d.onclick=()=>act(db.collection("cancels").doc(x.id).delete(),()=>{allC=allC.filter(c=>c.id!==x.id)});c.append(d);return c;
     }):[el("p","مفيش حجوزات ملغية.","mute")]));
     return;
   }
@@ -491,13 +528,13 @@ function renderBookings(){
     c.append(el("h2",(p?p.name+" · ":"")+dayName(x.date)+" · "+range(x.hour)),el("p",x.name+(x.team?" · فريق "+x.team:"")+(x.from?" · من "+x.from:"")),contact(x.phone),el("p",ok?"✅ متأكد":"⏳ في انتظار التأكيد"));
     const det=el("details"),img=el("img");img.alt="صورة التحويل";
     if(String(x.shot).startsWith("data:image/jpeg;base64,"))img.src=x.shot;
-    det.append(el("summary","صورة التحويل"),img);c.append(det);
+    det.append(el("summary","صورة التحويل"),String(x.shot).startsWith("data:image/jpeg;base64,")?img:el("p","الصورة اتمسحت تلقائياً بعد يومين من الحجز.","mute"));c.append(det);
     if(!over){
       const row=el("div",null,"row");
-      if(!ok){const y=el("button","تأكيد الحجز","main");y.onclick=()=>act(db.collection("slots").doc(x.id).update({status:"confirmed"}));row.append(y)}
+      if(!ok){const y=el("button","تأكيد الحجز","main");y.onclick=()=>act(db.collection("slots").doc(x.id).update({status:"confirmed"}),()=>{status[x.id]="confirmed"});row.append(y)}
       const no=el("button",ok?"إلغاء الحجز":"رفض");no.onclick=()=>{
         if(!confirm("متأكد؟ الحجز هيتمسح والساعة هترجع فاضية."))return;
-        const w=db.batch();w.delete(db.collection("slots").doc(x.id));w.delete(db.collection("bookings").doc(x.id));act(w.commit());
+        const w=db.batch();w.delete(db.collection("slots").doc(x.id));w.delete(db.collection("bookings").doc(x.id));act(w.commit(),()=>{allB=allB.filter(b=>b.id!==x.id);delete status[x.id]});
       };
       row.append(no);c.append(row);
     }
@@ -541,15 +578,15 @@ function renderStats(){
 }
 const TABS=["bookings","clients","players","stats","pitches","site"];
 function otab(t){TABS.forEach(x=>{$("t-"+x).hidden=x!==t;document.querySelector('#otabs [data-t="'+x+'"]').setAttribute("aria-selected",x===t)})}
-async function act(p){try{await p;say("");loadAll();loadSlots()}catch(e){say("العملية متنفذتش. حاول تاني.")}}
+async function act(p,fn){try{await p;say("");if(fn)fn();renderBookings();renderClients();renderPlayers();renderStats();if(curPage==="book")loadSlots()}catch(e){say("العملية متنفذتش. حاول تاني.")}}
 
 if(firebaseConfig.apiKey.startsWith("PASTE")||!window.firebase){
   say("الموقع لسه متوصلش بقاعدة البيانات.");$("customer").hidden=true;$("owner").hidden=true;
 }else{
   firebase.initializeApp(firebaseConfig);auth=firebase.auth();db=firebase.firestore();
-  $("day").onchange=loadSlots;$("pitch").onchange=loadSlots;$("fp").onchange=$("fs").onchange=$("ft").onchange=renderBookings;$("cq").oninput=renderClients;$("pq").oninput=renderPlayers;
-  document.querySelectorAll("#otabs button").forEach(b=>b.onclick=()=>otab(b.dataset.t));otab("bookings");
-  $("refresh").onclick=()=>{loadAll();loadSlots()};
+  $("day").onchange=loadSlots;$("pitch").onchange=loadSlots;$("fp").onchange=$("fs").onchange=renderBookings;$("ft").onchange=()=>loadAll();$("cq").oninput=renderClients;$("pq").oninput=renderPlayers;
+  document.querySelectorAll("#otabs button").forEach(b=>b.onclick=()=>{otab(b.dataset.t);if(isOwner)loadAll()});otab("bookings");
+  $("refresh").onclick=()=>{loadAll(true);loadSlots()};
   let ownerTry=false,gReg=false;
   $("gbtn").onclick=async()=>{
     const prov=new firebase.auth.GoogleAuthProvider(),cu=auth.currentUser;
@@ -761,7 +798,7 @@ if(firebaseConfig.apiKey.startsWith("PASTE")||!window.firebase){
       }catch(e){}
       if(!$("name").value)$("name").value=u.displayName||"";
     }
-    $("owner").hidden=!isOwner;$("ownerLogin").hidden=isOwner;
+    if(!isOwner)dReset();$("owner").hidden=!isOwner;$("ownerLogin").hidden=isOwner;
     document.querySelectorAll('nav [data-p="book"],nav [data-p="mine"]').forEach(b=>b.hidden=isOwner);
     document.querySelector('nav [data-p="owner"]').hidden=!isOwner;
     if(isOwner)show("owner");
@@ -769,7 +806,7 @@ if(firebaseConfig.apiKey.startsWith("PASTE")||!window.firebase){
     if(!isOwner&&ownerTry&&!u.isAnonymous)say("الحساب ده مش مسجل كصاحب ملعب.");
     ownerTry=false;
     if(!siteOk)loadSite().then(r=>{siteOk=r});if(isOwner)renderSiteAdmin();
-    await loadPitches();loadSlots();loadMine();if(isOwner)loadAll();
+    await loadPitches();loadSlots();loadMine();if(isOwner){loadAll();cleanShots()}
   }
   auth.onAuthStateChanged(u=>{
     if(!u){auth.signInAnonymously().catch(()=>say("مفيش اتصال. حدّث الصفحة."));return}
